@@ -1,0 +1,7 @@
+{
+  "roots": ["~/.agent-memory"],
+  "bot": "main",
+  "llm": { "baseUrl": "http://localhost:11434/v1", "model": "qwen3:4b-instruct", "extraBody": { "think": false }, "timeoutSec": 180 },
+  "embed": { "baseUrl": "http://localhost:11434/v1", "model": "bge-m3" },
+  "gates": []
+}

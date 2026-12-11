@@ -1,0 +1,9 @@
+{
+  "roots": ["~/.agent-memory"],
+  "bot": "main",
+  "llm": { "baseUrl": "https://api.deepseek.com", "model": "deepseek-flash", "keyFile": "~/.config/deepseek/key", "extraBody": { "thinking": { "type": "disabled" } } },
+  "gates": [
+    { "url": "https://opencode.ai/inference/go/systemone/v1/systemone", "model": "jev-1.14", "keyFile": "~/.config/opencode-go/key" },
+    { "url": "https://openrouter.ai/api/alpha/decisions", "model": "typesafe/jev-1.14", "keyFile": "~/.config/openrouter/key" }
+  ]
+}

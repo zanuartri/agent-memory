@@ -1,0 +1,7 @@
+{
+  "roots": ["~/.agent-memory"],
+  "bot": "main",
+  "llm": { "baseUrl": "https://api.deepseek.com", "model": "deepseek-flash", "keyFile": "~/.config/deepseek/key", "extraBody": { "thinking": { "type": "disabled" } } },
+  "embed": { "baseUrl": "https://openrouter.ai/api/v1", "model": "baai/bge-m3", "keyFile": "~/.config/openrouter/key" },
+  "gates": []
+}

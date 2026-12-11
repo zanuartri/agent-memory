@@ -1,0 +1,15 @@
+{
+  "name": "agent-memory",
+  "version": "0.1.0",
+  "description": "Tiny shared memory for AI agents: Markdown files, BM25 search (optional embeddings), automatic lesson extraction with any OpenAI-compatible model (cloud or local). No service.",
+  "keywords": ["memory", "ai-agents", "coding-agents", "claude-code", "codex", "opencode", "bm25", "sqlite", "embeddings"],
+  "author": "zanuartri",
+  "repository": { "type": "git", "url": "git+https://github.com/zanuartri/agent-memory.git" },
+  "bugs": { "url": "https://github.com/zanuartri/agent-memory/issues" },
+  "homepage": "https://github.com/zanuartri/agent-memory#readme",
+  "type": "module",
+  "engines": { "node": ">=22.5" },
+  "bin": { "mem-find": "bin/mem-find.mjs", "mem-extract": "bin/mem-extract.mjs", "agent-memory": "bin/agent-memory.mjs" },
+  "scripts": { "test": "node --no-warnings test/smoke.mjs && node --no-warnings test/hooks.mjs && node --no-warnings test/redact.mjs && node --no-warnings test/embed.mjs && node --no-warnings test/memory.mjs && node --no-warnings test/dashboard.mjs" },
+  "license": "MIT"
+}

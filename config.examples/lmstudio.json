@@ -1,0 +1,6 @@
+{
+  "roots": ["~/.agent-memory"],
+  "bot": "main",
+  "llm": { "baseUrl": "http://localhost:1234/v1", "model": "qwen3-4b-instruct-2507", "timeoutSec": 180 },
+  "gates": []
+}
