@@ -45,11 +45,9 @@ function save(fresh, keep) {
 
 const hashed = (E, texts) => texts.map((t) => createHash("sha256").update(`${E.model}\0${t}`).digest("hex"));
 const missingOf = (keys, texts, cache) => [...new Map(keys.map((k, i) => [k, texts[i]]).filter(([k]) => !cache[k]))];
-async function add(E, batch, keep, signal) {
+async function add(E, batch, signal) {
   const vecs = await call(E, batch.map(([, t]) => t), signal);
-  const fresh = Object.fromEntries(batch.map(([k], i) => [k, pack(vecs[i])]));
-  save(fresh, keep);
-  return fresh;
+  return Object.fromEntries(batch.map(([k], i) => [k, pack(vecs[i])]));
 }
 
 // one embedding job per process at a time: parallel extractors/indexers fall back instead of flooding the endpoint
@@ -67,14 +65,19 @@ const unlock = () => rmSync(lock(), { force: true });
 // background process: embed everything that is missing. Lock so parallel sessions do not pay twice.
 export async function indexAll(E, texts) {
   if (!tryLock()) return;
+  const keys = hashed(E, texts), keep = new Set(keys);
+  const fresh = {};
   try {
-    const keys = hashed(E, texts), keep = new Set(keys), missing = missingOf(keys, texts, load());
+    const missing = missingOf(keys, texts, load());
     for (let i = 0; i < missing.length; i += BATCH) {
       writeFileSync(lock(), "");
-      await add(E, missing.slice(i, i + BATCH), keep, AbortSignal.timeout(INDEX_MS));
+      Object.assign(fresh, await add(E, missing.slice(i, i + BATCH), AbortSignal.timeout(INDEX_MS)));
     }
   } catch (e) { log(`index: ${e.message}`); }
-  finally { unlock(); }
+  finally {
+    if (Object.keys(fresh).length) { try { save(fresh, keep); } catch (e) { log(`index save: ${e.message}`); } }
+    unlock();
+  }
 }
 
 // [{i, score}] for `texts`, best first (`i` indexes texts); [] on any failure (caller falls back to BM25).
@@ -89,9 +92,13 @@ export async function rank(E, query, texts, indexArgs) {
       if (!keys.some((k) => cache[k])) return [];
     }
     const signal = AbortSignal.timeout(QUERY_MS); // one budget for all calls: the read hook has 15 s in total
-    const [q] = await call(E, [query], signal);
-    if (missing.length) { try { Object.assign(cache, await add(E, missing, keep, signal)); } catch (e) { log(e.message); } }
-    else if (Object.keys(cache).some((k) => !keep.has(k))) save({}, keep);
+    const [q, ...rest] = await call(E, [query, ...missing.map(([, t]) => t)], signal);
+    const fresh = Object.fromEntries(missing.map(([k], i) => [k, pack(rest[i])]));
+    // write only under the shared lock: an unlocked rename raced with the lock holder on Windows
+    if (Object.keys(fresh).length && tryLock()) {
+      try { save(fresh, keep); } catch {} finally { unlock(); }
+    }
+    Object.assign(cache, fresh);
     return keys.flatMap((k, i) => {
       if (!cache[k]) return [];
       const v = unpack(cache[k]);
@@ -107,10 +114,12 @@ export async function vectors(E, texts) {
     const signal = AbortSignal.timeout(VECTOR_MS); // one budget for all batches; the writer runs detached
     const keys = hashed(E, texts), cache = load(), missing = missingOf(keys, texts, cache);
     const keep = new Set([...Object.keys(cache), ...keys]); // never prune vectors cached by rank/indexAll
+    const fresh = {};
     for (let i = 0; i < missing.length; i += BATCH) {
-      const batch = missing.slice(i, i + BATCH);
-      Object.assign(cache, await add(E, batch, keep, signal));
+      Object.assign(fresh, await add(E, missing.slice(i, i + BATCH), signal));
     }
+    if (Object.keys(fresh).length) save(fresh, keep); // one whole-file write per dedupe, under the lock
+    Object.assign(cache, fresh);
     return keys.map((k) => cache[k] && unpack(cache[k]));
   } catch (e) { log(`dedupe: ${e.message}`); return null; }
   finally { unlock(); }

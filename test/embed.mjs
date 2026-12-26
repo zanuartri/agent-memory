@@ -57,7 +57,7 @@ calls = []; await find("publish");
 assert.deepEqual(calls.map((c) => c.length), [1]);
 writeFileSync(note, NOTES.replace("noon", "one"));
 calls = []; await find("publish");
-assert.deepEqual(calls.map((c) => c.length), [1, 1]);
+assert.deepEqual(calls.map((c) => c.length), [2]); // query + edited chunk in one request
 assert.equal(Object.keys(cache()).length, 4);
 
 // read hook: the whole first prompt (redacted) is the query, and a hit needs no shared keyword
@@ -130,6 +130,37 @@ const hit = await vectors(E, texts);
 assert.equal(calls.length, 0, "dedupe reuses the shared cache");
 assert.equal(hit.length, 64);
 mode = "ok";
+
+// large inbox: dedupe embeds only recent lines so 1500+ lines cannot blow the 30 s vector budget
+{
+  const { createServer } = await import("node:http");
+  const embedded = [];
+  const srv = createServer((req, res) => { let b = ""; req.on("data", (d) => (b += d)); req.on("end", () => {
+    const body = JSON.parse(b);
+    res.setHeader("content-type", "application/json");
+    if (!req.url.endsWith("/embeddings")) return res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify([{ type: "rule", text: "A new durable rule about zephyr.", kw: [] }]) } }], usage: {} }));
+    embedded.push(...body.input);
+    setTimeout(() => res.end(JSON.stringify({ data: body.input.map((t, index) => ({ index, embedding: /zephyr/i.test(t) ? [1, 0] : [0, 1] })) })), 10);
+  }); });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const u = `http://127.0.0.1:${srv.address().port}`;
+  const big = mkdtempSync(join(tmpdir(), "am-big-")), bigMem = join(big, "mem"), bigData = join(big, "data");
+  mkdirSync(join(bigMem, "memory"), { recursive: true });
+  writeFileSync(join(bigMem, "memory", "inbox.md"), Array.from({ length: 400 }, (_, i) =>
+    `- 2026-01-01 [rule] Old inbox note number ${i} about alpha beta gamma. (kw: alpha)`).join("\n") + "\n");
+  mkdirSync(join(big, ".config", "agent-memory"), { recursive: true });
+  writeFileSync(join(big, ".config", "agent-memory", "config.json"), JSON.stringify({ roots: [bigMem], llm: { baseUrl: u, model: "fake" }, embed: { baseUrl: u, model: "fake" } }));
+  const c = spawn(process.execPath, ["--no-warnings", join(root, "bin", "mem-extract.mjs")], { cwd: big, env: { ...process.env, HOME: big, USERPROFILE: big, MEM_ROOTS: bigMem, AGENT_MEMORY_HOME: bigData }, stdio: ["pipe", "pipe", "pipe"] });
+  let o = ""; c.stdout.on("data", (d) => (o += d));
+  c.stdin.end("A session summary with a new zephyr rule.");
+  await new Promise((r) => c.on("close", r));
+  srv.closeAllConnections(); srv.close();
+  // mem-find chunks start with their relative path; dedupe sends bare inbox lines
+  const dedupeTexts = embedded.filter((t) => !t.startsWith("memory/inbox.md"));
+  assert.equal(JSON.parse(o).added, 1, o);
+  assert.ok(dedupeTexts.length > 0 && dedupeTexts.length <= 200, `dedupe embedded ${dedupeTexts.length} texts`);
+  assert.doesNotMatch(existsSync(join(bigData, "hook.log")) ? readFileSync(join(bigData, "hook.log"), "utf8") : "", /dedupe: .*timeout/i);
+}
 
 server.closeAllConnections(); server.close();
 console.log("ok embed");
