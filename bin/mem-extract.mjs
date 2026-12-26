@@ -99,17 +99,20 @@ const texts = items.map((i) => i.text);
 const found = items.length ? spawnSync(process.execPath, ["--no-warnings", join(here, "mem-find.mjs"), texts.join(" ").slice(0, 300), "-n", "8", "--cwd", cwd, "--query-stdin"], { input: texts.join("\n"), encoding: "utf8" }).stdout : "";
 const existing = found.split("\n").map((l) => l.replace(/^\S+:\d+\s+/, "")).filter((l) => l && l !== "no match");
 const inboxFile = join(cfg.roots[0], cfg.inbox);
-const seen = [...existing, ...(existsSync(inboxFile) ? readFileSync(inboxFile, "utf8").split("\n") : [])].map(bare).filter(Boolean);
-seen.push(...known);
+const inboxSeen = (existsSync(inboxFile) ? readFileSync(inboxFile, "utf8").split("\n") : []).map(bare).filter(Boolean);
+const seen = [...existing, ...inboxSeen, ...known];
+// ponytail: embed only recent inbox + search hits; the full inbox is 1500+ lines (~25 batches / 53 s) and blew the 30 s budget
+const vseen = [...existing, ...inboxSeen.slice(-150), ...known];
+const vecIdx = new Map(vseen.map((t, i) => [t, i]));
 const same = (a, b) => { const x = tok(a), y = tok(b); return detail(a) === detail(b) && [...x].filter((t) => y.has(t)).length / Math.min(x.size, y.size || 1) > 0.7; };
 // meaning match: close vectors AND no path/number/command that the older note lacks (api2 is not api)
 const E = cfg.embed?.baseUrl && cfg.embed.model && (!localOnly || isLocal(cfg.embed.baseUrl)) ? cfg.embed : null;
-const old = seen.length;
-const V = E && items.length && old + items.length > 1 ? await vectors(E, [...seen, ...texts].map((t) => redact(t).slice(0, 2000))) : null;
+const old = vseen.length;
+const V = E && items.length && old + items.length > 1 ? await vectors(E, [...vseen, ...texts].map((t) => redact(t).slice(0, 2000))) : null;
 const hard = (s) => norm(s).filter((t) => /[\p{N}_./]/u.test(t));
 const dot = (a, b) => a.reduce((s, x, i) => s + x * b[i], 0);
 // ponytail: one fixed bge-m3 threshold (embed.dedupeAbove to tune); a reworded reversal of an old rule is skipped too, hence the log line
-const means = (a, i, b, j) => dot(V[i], V[j]) >= (E.dedupeAbove ?? 0.8) && hard(a).every((t) => hard(b).includes(t));
+const means = (a, i, b, j) => V?.[i] && V[j] && dot(V[i], V[j]) >= (E.dedupeAbove ?? 0.8) && hard(a).every((t) => hard(b).includes(t));
 // the model decides duplicate / supersedes / different for the notes search found; without it the old token+embedding check runs
 let verdicts = null;
 const allNotes = listNotes(cfg);
@@ -119,7 +122,7 @@ if (items.length && candNotes.length) {
   try { verdicts = await classify(items, candNotes); }
   catch (e) { log(`classify: ${e.message}`); }
 }
-const kept = [...Array(old).keys()].map((j) => [seen[j], j]);
+const kept = seen.map((l) => [l, vecIdx.get(l)]);
 const out = [];
 const archived = new Set();
 for (const [i, it] of items.entries()) {
