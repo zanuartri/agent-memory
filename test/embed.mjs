@@ -16,7 +16,9 @@ const server = createServer((req, res) => { let b = ""; req.on("data", (d) => (b
   if (mode === "hang") return;
   if (mode === "stall-once") { mode = "ok"; return; } // first request never answers
   if (mode === "http500") { res.statusCode = 500; return res.end("no balance"); }
-  res.end(JSON.stringify({ data: input.map((t, index) => ({ index, embedding: vec(t) })) }));
+  const reply = () => res.end(JSON.stringify({ data: input.map((t, index) => ({ index, embedding: vec(t) })) }));
+  if (mode === "slow") return setTimeout(reply, 2700); // past the old 2.5 s hedge
+  reply();
 }); });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const url = `http://127.0.0.1:${server.address().port}`;
@@ -65,10 +67,11 @@ out = await run("agent-memory.mjs", ["hook", "prompt"], JSON.stringify({ session
 assert.match(JSON.parse(out).hookSpecificOutput.additionalContext, /wrangler/);
 assert.equal(calls[0][0], "gimana cara rilis situs portofolio? token: [REDACTED] lalu kabari saya sesudahnya ya");
 
-// one stalled request is hedged by a second one instead of losing the semantic result
-config(); rmSync(join(data, "hook.log"), { force: true }); mode = "stall-once";
-assert.match((await find("publish")).split(/\n/)[0], /wrangler/);
-assert.equal(logText(), ""); mode = "ok";
+// a stalled request falls back to BM25 without sending a duplicate hedge
+config(); rmSync(join(data, "hook.log"), { force: true }); calls = []; mode = "stall-once";
+assert.match((await find("release")).split(/\n/)[0], /wrangler/);
+assert.equal(calls.length, 1);
+assert.match(logText(), /timeout|aborted/i); mode = "ok";
 
 // fallback to BM25: HTTP error, hang (timeout); both logged
 for (const m of ["http500", "hang"]) {
@@ -109,6 +112,24 @@ assert.match(await find("zanzibar"), /zanzibar/);
 for (let i = 0; i < 100 && !(existsSync(join(data, "embed-cache.json")) && Object.keys(cache()).length === 200); i++) await new Promise((r) => setTimeout(r, 100));
 assert.equal(Object.keys(cache()).length, 200);
 assert.ok(calls.every((c) => c.length <= 64));
+
+// parallel dedupe on a slow endpoint: one request across concurrent extractors, then cache reuse
+process.env.AGENT_MEMORY_HOME = data;
+const { vectors } = await import(pathToFileURL(join(root, "bin", "embed.mjs")).href);
+const E = { baseUrl: url, model: "fake" };
+const texts = Array.from({ length: 64 }, (_, i) => `dedupe probe ${i}`);
+mode = "slow"; calls = [];
+const t0 = Date.now();
+const burst = await Promise.all([0, 1, 2].map(() => vectors(E, texts)));
+assert.equal(calls.length, 1, "no hedge and no parallel flood");
+assert.equal(burst.filter(Boolean).length, 1);
+assert.equal(burst.find(Boolean).length, 64);
+assert.ok(Date.now() - t0 < 6000, "bounded");
+calls = [];
+const hit = await vectors(E, texts);
+assert.equal(calls.length, 0, "dedupe reuses the shared cache");
+assert.equal(hit.length, 64);
+mode = "ok";
 
 server.closeAllConnections(); server.close();
 console.log("ok embed");
