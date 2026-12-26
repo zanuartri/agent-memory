@@ -19,7 +19,7 @@ console.log("ok");
 {
   const { createServer } = await import("node:http");
   const { spawn } = await import("node:child_process");
-  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync } = await import("node:fs");
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } = await import("node:fs");
   const widget = "/srv/shared/example/bin/widget-api";
   const items = [
     { type: "fact", text: `The Widget API script lives at ${widget} on build-host`, kw: ["widget"] },
@@ -64,6 +64,7 @@ console.log("ok");
   writeFileSync(join(tmp, ".config", "agent-memory", "config.json"), JSON.stringify({ roots: [mem], llm: { baseUrl: url, model: "fake" }, embed: { baseUrl: url, model: "fake" } }));
   for (const [fail, added] of [[false, 1], [true, 2]]) {
     broken = fail;
+    rmSync(join(tmp, "data"), { recursive: true, force: true }); // isolate the embedding cache so an endpoint error is exercised
     writeFileSync(join(mem, "memory", "inbox.md"), `- 2026-01-01 [rule] ${note} (kw: x)\n`);
     const c = spawn(process.execPath, ["--no-warnings", join(root, "bin", "mem-extract.mjs")], { cwd: tmp, env: { ...process.env, HOME: tmp, USERPROFILE: tmp, MEM_ROOTS: mem, AGENT_MEMORY_HOME: join(tmp, "data") }, stdio: ["pipe", "pipe", "pipe"] });
     let o = ""; c.stdout.on("data", (d) => (o += d));

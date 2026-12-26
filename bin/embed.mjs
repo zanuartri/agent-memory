@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { readKey } from "./config.mjs";
 
-const BATCH = 64, QUERY_MS = 5000, INDEX_MS = 60000, STALE_LOCK_MS = 120000, HEDGE_MS = 2500;
+const BATCH = 64, QUERY_MS = 7000, INDEX_MS = 60000, STALE_LOCK_MS = 120000, VECTOR_MS = 30000;
 const dir = () => process.env.AGENT_MEMORY_HOME ?? join(homedir(), ".agent-memory");
 export const log = (m) => { try { mkdirSync(dir(), { recursive: true }); appendFileSync(join(dir(), "hook.log"), `${new Date().toISOString()} embed: ${m}\n`); } catch {} };
 const file = () => join(dir(), "embed-cache.json");
@@ -20,19 +20,8 @@ async function call(E, input, signal) {
   const key = E.keyFile ? readKey(E.keyFile) : "";
   // checked here because fetch puts a bad header value, i.e. the key, into its error message
   if (E.keyFile && !/^[\x21-\x7e]+$/.test(key)) throw new Error("key file missing or malformed");
-  // the endpoint normally answers in about 1 s but sometimes stalls until the budget is gone: after HEDGE_MS (or an error) a second request races the first
-  const done = new AbortController();
-  let timer;
-  const once = () => post(E, key, input, AbortSignal.any([signal, done.signal]));
-  const first = once();
-  const second = new Promise((res, rej) => {
-    const go = () => { clearTimeout(timer); once().then(res, rej); };
-    timer = setTimeout(go, HEDGE_MS);
-    first.catch(go);
-  });
-  try { return await Promise.any([first, second]); }
-  catch (e) { throw e.errors[0]; }
-  finally { done.abort(); clearTimeout(timer); }
+  // ponytail: one request per batch; hedging doubled traffic on slow endpoints and worsened tail latency
+  return post(E, key, input, signal);
 }
 
 async function post(E, key, input, signal) {
@@ -63,21 +52,29 @@ async function add(E, batch, keep, signal) {
   return fresh;
 }
 
-// background process: embed everything that is missing. Lock so parallel sessions do not pay twice.
-export async function indexAll(E, texts) {
-  const lock = join(dir(), "embed-cache.lock");
+// one embedding job per process at a time: parallel extractors/indexers fall back instead of flooding the endpoint
+const lock = () => join(dir(), "embed-cache.lock");
+function tryLock() {
   try {
     mkdirSync(dir(), { recursive: true });
-    try { if (Date.now() - statSync(lock).mtimeMs > STALE_LOCK_MS) rmSync(lock); } catch {}
-    try { writeFileSync(lock, "", { flag: "wx" }); } catch { return; }
-    try {
-      const keys = hashed(E, texts), keep = new Set(keys), missing = missingOf(keys, texts, load());
-      for (let i = 0; i < missing.length; i += BATCH) {
-        writeFileSync(lock, "");
-        await add(E, missing.slice(i, i + BATCH), keep, AbortSignal.timeout(INDEX_MS));
-      }
-    } finally { rmSync(lock, { force: true }); }
+    try { if (Date.now() - statSync(lock()).mtimeMs > STALE_LOCK_MS) rmSync(lock()); } catch {}
+    writeFileSync(lock(), "", { flag: "wx" });
+    return true;
+  } catch { return false; }
+}
+const unlock = () => rmSync(lock(), { force: true });
+
+// background process: embed everything that is missing. Lock so parallel sessions do not pay twice.
+export async function indexAll(E, texts) {
+  if (!tryLock()) return;
+  try {
+    const keys = hashed(E, texts), keep = new Set(keys), missing = missingOf(keys, texts, load());
+    for (let i = 0; i < missing.length; i += BATCH) {
+      writeFileSync(lock(), "");
+      await add(E, missing.slice(i, i + BATCH), keep, AbortSignal.timeout(INDEX_MS));
+    }
   } catch (e) { log(`index: ${e.message}`); }
+  finally { unlock(); }
 }
 
 // [{i, score}] for `texts`, best first (`i` indexes texts); [] on any failure (caller falls back to BM25).
@@ -103,12 +100,18 @@ export async function rank(E, query, texts, indexArgs) {
   } catch (e) { log(e.message); return []; }
 }
 
-// unit vectors for `texts` (no cache: the writer's one-off comparison); null on any failure
+// unit vectors for `texts` (writer's dedupe comparison); reuses the shared cache, sequential batches; null on any failure
 export async function vectors(E, texts) {
+  if (!tryLock()) return null; // ponytail: busy endpoint, token-overlap dedupe still runs
   try {
-    const signal = AbortSignal.timeout(QUERY_MS * 3); // one budget for all batches; the writer runs detached
-    const jobs = [];
-    for (let i = 0; i < texts.length; i += BATCH) jobs.push(call(E, texts.slice(i, i + BATCH), signal));
-    return (await Promise.all(jobs)).flat();
+    const signal = AbortSignal.timeout(VECTOR_MS); // one budget for all batches; the writer runs detached
+    const keys = hashed(E, texts), cache = load(), missing = missingOf(keys, texts, cache);
+    const keep = new Set([...Object.keys(cache), ...keys]); // never prune vectors cached by rank/indexAll
+    for (let i = 0; i < missing.length; i += BATCH) {
+      const batch = missing.slice(i, i + BATCH);
+      Object.assign(cache, await add(E, batch, keep, signal));
+    }
+    return keys.map((k) => cache[k] && unpack(cache[k]));
   } catch (e) { log(`dedupe: ${e.message}`); return null; }
+  finally { unlock(); }
 }
